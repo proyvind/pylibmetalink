@@ -5,291 +5,307 @@ static const char __author__[] =
 \n\
 Per Øyvind Karlsen <peroyvind@mandriva.org>\n";
 
-PyDoc_STRVAR(cMetalink_init__doc__,
-"metalink(arg) -- Initializes a metalink object.\n\
-The arg argument must be either a file, string or read-only buffer\n");
+#include <limits.h>
 
-static int8_t
-cMetalink_init(cMetalinkObject *self, PyObject *args)
+/* Both helpers consume the new reference, including on failure. */
+static int put(PyObject *dict, const char *key, PyObject *value)
 {
-	metalink_error_t ret = 0;
-	PyObject *arg = NULL;
-	if (!PyArg_ParseTuple(args, "|O:metalink", &arg))
-		return -1;
-
-	if(!arg)
-	{
-		self->metalink =new_metalink();
-	}
-	else if(PyFile_Check(arg))
-	{
-		if(PyFile_AsFile(arg))
-			ret = metalink_parse_fp(PyFile_AsFile(arg), &self->metalink);
-		else
-			return -1;
-	}
-	else if(PyString_Check(arg))
-	{
-		char *buf;
-		Py_ssize_t len;
-		if(!PyString_AsStringAndSize(arg, &buf, &len))
-			ret = metalink_parse_memory(buf, len, &self->metalink);
-		else
-			return -1;
-	}
-	else
-	{
-		PyErr_Format(PyExc_TypeError, "%s constructor argument must be either a file,"
-				"stringn read-only buffer or unspecified, not %s",
-				((PyTypeObject*)PyObject_Type((PyObject*)self))->tp_name,
-				((PyTypeObject*)PyObject_Type(arg))->tp_name);
-		return -1;
-	}
-
-
-	if(ret) {
-		PyErr_Format(libmetalinkException, "Error %d returned from libmetalink "
-				"trying to parse document.", ret);
-		return -1;
-	}
-
-	self->files = PyList_New(0);
-	if(arg)
-		cMetalink_createPyObject(self, NULL);
-	
-	return 0;
+    if (!value)
+        return -1;
+    int rc = PyDict_SetItemString(dict, key, value);
+    Py_DECREF(value);
+    return rc;
 }
 
-static uint8_t
-cMetalink_createPyObject(cMetalinkObject *self, __attribute__((unused)) PyObject *args){
-	metalink_file_t** file = self->metalink->files;
-
-	while(*file) {
-		PyObject *fileDict = PyDict_New();
-		PyDict_SetItem(fileDict, PyString_FromString("filename"),
-				PyString_FromString((*file)->name));
-
-		PyDict_SetItem(fileDict, PyString_FromString("size"),
-				PyInt_FromLong((*file)->size));
-		PyDict_SetItem(fileDict, PyString_FromString("os"),
-				PyString_FromString((*file)->os));
-		if((*file)->checksums) {
-			PyObject *checksumDict = PyDict_New();
-			metalink_checksum_t** checksums = (*file)->checksums;
-			while(*checksums) {
-				PyDict_SetItem(checksumDict, PyString_FromString((*checksums)->type),
-						PyString_FromString((*checksums)->hash));
-				++checksums;
-			}
-			PyDict_SetItem(fileDict, PyString_FromString("checksums"),
-					checksumDict);
-		}
-		if((*file)->chunk_checksum) {
-			metalink_piece_hash_t** piece_hashes;
-			PyObject *chunk_checksumDict = PyDict_New();
-			PyObject *piece_hashList = PyList_New(0);
-
-			PyDict_SetItem(chunk_checksumDict, PyString_FromString("size"),
-					PyInt_FromLong((*file)->chunk_checksum->length));
-			PyDict_SetItem(chunk_checksumDict, PyString_FromString("type"),
-					PyString_FromString((*file)->chunk_checksum->type));
-
-			piece_hashes = (*file)->chunk_checksum->piece_hashes;
-			while(*piece_hashes) {
-				PyObject *piece_hashTuple = Py_BuildValue("(is)", (*piece_hashes)->piece, (*piece_hashes)->hash);
-				PyList_Append(piece_hashList, piece_hashTuple);
-				++piece_hashes;
-			}
-			PyDict_SetItem(chunk_checksumDict, PyString_FromString("piece_hashes"),
-					piece_hashList);
-			PyDict_SetItem(fileDict, PyString_FromString("chunk_checksum"),
-					chunk_checksumDict);
-		}
-		if((*file)->resources) {
-			metalink_resource_t** resources;
-			PyObject *resourceList = PyList_New(0);
-			resources = (*file)->resources;
-			while(*resources) {
-				PyObject *resourceDict = PyDict_New();
-				PyDict_SetItem(resourceDict, PyString_FromString("type"),
-						PyString_FromString((*resources)->type));
-				if((*resources)->location)
-					PyDict_SetItem(resourceDict, PyString_FromString("location"),
-							PyString_FromString((*resources)->location));
-				if((*resources)->preference)
-					PyDict_SetItem(resourceDict, PyString_FromString("preference"),
-							PyInt_FromLong((*resources)->preference));
-				if((*resources)->url)
-					PyDict_SetItem(resourceDict, PyString_FromString("url"),
-							PyString_FromString((*resources)->url));
-				PyList_Append(resourceList, resourceDict);
-				++resources;
-			}
-			PyDict_SetItem(fileDict, PyString_FromString("resources"),
-					resourceList);
-		}
-
-		PyList_Append(self->files, fileDict);
-		++file;
-	}
-	return 0;
-}
-
-static PyObject *
-cMetalinkObject_new(PyTypeObject *type, __attribute__((unused)) PyObject *args, __attribute__((unused)) PyObject *kwargs)
+static int append(PyObject *list, PyObject *item)
 {
-	cMetalinkObject *self;
-	self = (cMetalinkObject *)type->tp_alloc(type, 0);
-	if(self == NULL){
-		Py_DECREF(self);
-		return NULL;
-	}
-
-	return (PyObject *)self;
+    if (!item)
+        return -1;
+    int rc = PyList_Append(list, item);
+    Py_DECREF(item);
+    return rc;
 }
 
-static void
-cMetalink_dealloc(cMetalinkObject *self)
+static PyObject *checksums(metalink_checksum_t **p)
 {
-	Py_XDECREF(self->files);
-
-	if(self->metalink)
-		delete_metalink(self->metalink);
-
-	self->ob_type->tp_free((PyObject*)self);
+    PyObject *dict = PyDict_New();
+    if (!dict)
+        return NULL;
+    for (; *p; ++p) {
+        if ((*p)->type && put(dict, (*p)->type, Py_BuildValue("s", (*p)->hash)) < 0) {
+            Py_DECREF(dict);
+            return NULL;
+        }
+    }
+    return dict;
 }
 
-static PyObject *
-cMetalink_get_files(cMetalinkObject *self)
+static PyObject *chunks(metalink_chunk_checksum_t *chunk)
 {
-	return self->files;
+    PyObject *pieces = PyList_New(0);
+    if (!pieces)
+        return NULL;
+    for (metalink_piece_hash_t **p = chunk->piece_hashes; p && *p; ++p) {
+        if (append(pieces, Py_BuildValue("(is)", (*p)->piece, (*p)->hash)) < 0) {
+            Py_DECREF(pieces);
+            return NULL;
+        }
+    }
+    PyObject *dict = Py_BuildValue("{s:i,s:s,s:O}", "size", chunk->length,
+                                   "type", chunk->type, "piece_hashes", pieces);
+    Py_DECREF(pieces);
+    return dict;
 }
 
-static PyObject *
-cMetalink_get_identity(cMetalinkObject *self)
+static PyObject *resources(metalink_resource_t **p)
 {
-	if(self->metalink->identity)
-		return PyString_FromString(self->metalink->identity);
-	return Py_None;
+    PyObject *list = PyList_New(0);
+    if (!list)
+        return NULL;
+    for (; *p; ++p) {
+        metalink_resource_t *r = *p;
+        PyObject *dict = Py_BuildValue("{ss}", "type", r->type);
+        if (!dict ||
+            (r->location && put(dict, "location", PyUnicode_FromString(r->location)) < 0) ||
+            (r->preference && put(dict, "preference", PyLong_FromLong(r->preference)) < 0) ||
+            (r->url && put(dict, "url", PyUnicode_FromString(r->url)) < 0)) {
+            Py_XDECREF(dict);
+            Py_DECREF(list);
+            return NULL;
+        }
+        if (append(list, dict) < 0) {
+            Py_DECREF(list);
+            return NULL;
+        }
+    }
+    return list;
 }
 
-static int8_t
-cMetalink_set_identity(cMetalinkObject *self, PyObject *value)
+static PyObject *file_info(metalink_file_t *f)
 {
-	metalink_error_t r = metalink_set_identity(self->metalink,
-			PyString_AsString(value));
-	return r ? -1 : 0;
+    PyObject *dict = Py_BuildValue("{s:s,s:L,s:s}", "filename", f->name,
+                                   "size", f->size, "os", f->os);
+    if (!dict ||
+        (f->checksums && put(dict, "checksums", checksums(f->checksums)) < 0) ||
+        (f->chunk_checksum && put(dict, "chunk_checksum", chunks(f->chunk_checksum)) < 0) ||
+        (f->resources && put(dict, "resources", resources(f->resources)) < 0)) {
+        Py_XDECREF(dict);
+        return NULL;
+    }
+    return dict;
 }
 
-static PyObject *
-cMetalink_get_tags(cMetalinkObject *self)
+static metalink_t *parse(PyObject *arg, PyObject *error)
 {
-	if(self->metalink->tags)
-		return PyString_FromString(self->metalink->tags);
-	return Py_None;
+    PyObject *data;
+    if (PyUnicode_Check(arg) || PyObject_CheckBuffer(arg))
+        data = Py_NewRef(arg);
+    else {
+        PyObject *read = PyObject_GetAttrString(arg, "read");
+        if (!read) {
+            if (PyErr_ExceptionMatches(PyExc_AttributeError))
+                PyErr_SetString(PyExc_TypeError, "expected XML text, a buffer or a file");
+            return NULL;
+        }
+        data = PyObject_CallNoArgs(read);
+        Py_DECREF(read);
+    }
+    if (!data)
+        return NULL;
+    if (PyUnicode_Check(data)) {
+        PyObject *bytes = PyUnicode_AsUTF8String(data);
+        Py_DECREF(data);
+        if (!bytes)
+            return NULL;
+        data = bytes;
+    }
+    Py_buffer view;
+    int rc = PyObject_GetBuffer(data, &view, PyBUF_SIMPLE);
+    Py_DECREF(data);
+    if (rc < 0)
+        return NULL;
+    metalink_t *doc = NULL;
+    /* Both XML backends narrow the length to int. */
+    if (view.len > INT_MAX)
+        PyErr_SetString(PyExc_OverflowError, "XML input exceeds INT_MAX bytes");
+    else if (view.len <= 0)
+        PyErr_SetString(error, "Empty XML document");
+    else {
+        metalink_error_t status = metalink_parse_memory(view.buf, (size_t)view.len, &doc);
+        if (status || !doc) {
+            metalink_delete(doc);
+            doc = NULL;
+            PyErr_Format(error, "libmetalink parse error %d", (int)status);
+        }
+    }
+    PyBuffer_Release(&view);
+    return doc;
 }
 
-static int8_t
-cMetalink_set_tags(cMetalinkObject *self, PyObject *value)
+static int init(cMetalinkObject *self, PyObject *args, PyObject *kwargs)
 {
-	metalink_error_t r = metalink_set_tags(self->metalink,
-			PyString_AsString(value));
-	return r ? -1 : 0;
+    static char *names[] = {"arg", NULL};
+    PyObject *arg = NULL;
+    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "|O:metalink", names, &arg))
+        return -1;
+
+    metalink_t *doc = NULL;
+    if (arg) {
+        PyObject *error = PyObject_GetAttrString((PyObject *)Py_TYPE(self), "_error");
+        if (!error)
+            return -1;
+        if (!PyExceptionClass_Check(error)) {
+            Py_DECREF(error);
+            PyErr_SetString(PyExc_TypeError, "invalid Metalink exception class");
+            return -1;
+        }
+        doc = parse(arg, error);
+        Py_DECREF(error);
+        if (!doc)
+            return -1;
+    }
+
+    PyObject *files = PyList_New(0), *identity = NULL, *tags = NULL;
+    if (!files)
+        goto fail;
+    for (metalink_file_t **p = doc ? doc->files : NULL; p && *p; ++p)
+        if (append(files, file_info(*p)) < 0)
+            goto fail;
+    identity = Py_BuildValue("s", doc ? doc->identity : NULL);
+    if (!identity)
+        goto fail;
+    tags = Py_BuildValue("s", doc ? doc->tags : NULL);
+    if (!tags)
+        goto fail;
+    metalink_delete(doc);
+
+    /* Commit only after successful parsing, including repeated __init__. */
+    PyObject *old_files = self->files, *old_identity = self->identity;
+    PyObject *old_tags = self->tags;
+    self->files = files;
+    self->identity = identity;
+    self->tags = tags;
+    Py_XDECREF(old_files);
+    Py_XDECREF(old_identity);
+    Py_XDECREF(old_tags);
+    return 0;
+fail:
+    metalink_delete(doc);
+    Py_XDECREF(identity);
+    Py_XDECREF(files);
+    return -1;
 }
 
-static PyGetSetDef cMetalink_getset[] = {
-	{"files", (getter)cMetalink_get_files, NULL,
-		"List of files in metalink", NULL},
-	{"identity", (getter)cMetalink_get_identity, (setter)cMetalink_set_identity,
-		"Metalink identity", NULL},
-	{"tags", (getter)cMetalink_get_tags, (setter)cMetalink_set_tags,
-		"Metalink tags", NULL},
-	{NULL, NULL, NULL, NULL, NULL}	/* Sentinel */
+static int traverse(cMetalinkObject *self, visitproc visit, void *arg)
+{
+    Py_VISIT(Py_TYPE(self));
+    Py_VISIT(self->files);
+    Py_VISIT(self->identity);
+    Py_VISIT(self->tags);
+    return 0;
+}
+
+static int clear(cMetalinkObject *self)
+{
+    Py_CLEAR(self->files);
+    Py_CLEAR(self->identity);
+    Py_CLEAR(self->tags);
+    return 0;
+}
+
+static void dealloc(cMetalinkObject *self)
+{
+    PyTypeObject *type = Py_TYPE(self);
+    PyObject_GC_UnTrack(self);
+    clear(self);
+    type->tp_free((PyObject *)self);
+    Py_DECREF(type);
+}
+
+static PyObject **field(cMetalinkObject *self, void *tags)
+{
+    return tags ? &self->tags : &self->identity;
+}
+
+static PyObject *get_text(cMetalinkObject *self, void *tags)
+{
+    PyObject *value = *field(self, tags);
+    return Py_NewRef(value ? value : Py_None);
+}
+
+static int set_text(cMetalinkObject *self, PyObject *value, void *tags)
+{
+    if (!value || !PyUnicode_Check(value)) {
+        PyErr_SetString(PyExc_TypeError, "expected str");
+        return -1;
+    }
+    PyObject **slot = field(self, tags);
+    Py_XSETREF(*slot, Py_NewRef(value));
+    return 0;
+}
+
+static char tags_marker;
+static PyGetSetDef attributes[] = {
+    {"identity", (getter)get_text, (setter)set_text, "Metalink identity", NULL},
+    {"tags", (getter)get_text, (setter)set_text, "Metalink tags", &tags_marker},
+    {NULL}
 };
 
-PyTypeObject cMetalink_Type = {
-		PyObject_HEAD_INIT(NULL)
-		0,						/*ob_size*/
-		"cMetalink.metalink",				/*tp_name*/
-		sizeof(cMetalinkObject),			/*tp_basicsize*/
-		0,						/*tp_itemsize*/
-		(destructor)cMetalink_dealloc,			/*tp_dealloc*/
-		0,						/*tp_print*/
-		0,						/*tp_getattr*/
-		0,						/*tp_setattr*/
-		0,						/*tp_compare*/
-		0,						/*tp_repr*/
-		0,						/*tp_as_number*/
-		0,						/*tp_as_sequence*/
-		0,						/*tp_as_mapping*/
-		0,						/*tp_hash*/
-		0,						/*tp_call*/
-		0,						/*tp_str*/
-		PyObject_GenericGetAttr,			/*tp_getattro*/
-		PyObject_GenericSetAttr,			/*tp_setattro*/
-		0,						/*tp_as_buffer*/
-		Py_TPFLAGS_DEFAULT|Py_TPFLAGS_BASETYPE,		/*tp_flags*/
-		cMetalink_init__doc__,         			/*tp_doc*/
-		0,						/*tp_traverse*/
-		0,						/*tp_clear*/
-		0,						/*tp_richcompare*/
-		0,						/*tp_weaklistoffset*/
-		0,						/*tp_iter*/
-		0,						/*tp_iternext*/
-		0,						/*tp_methods*/
-		0,						/*tp_members*/
-		cMetalink_getset,				/*tp_getset*/
-		0,						/*tp_base*/
-		0,						/*tp_dict*/
-		0,						/*tp_descr_get*/
-		0,						/*tp_descr_set*/
-		0,						/*tp_dictoffset*/
-		(initproc)cMetalink_init,			/*tp_init*/
-		PyType_GenericAlloc,				/*tp_alloc*/
-		cMetalinkObject_new,				/*tp_new*/
-		0,						/*tp_free*/
-		0,						/*tp_is_gc*/
-		0,						/*tp_bases*/
-		0,						/*tp_mro*/
-		0,						/*tp_cache*/
-		0,						/*tp_subclasses*/
-		0,						/*tp_weaklist*/
-		0						/*tp_del*/
-	};
-
-static PyMethodDef cMetalink_methods[] = {
-	{0, 0, 0, 0}
+static PyMemberDef members[] = {
+    {"files", T_OBJECT_EX, offsetof(cMetalinkObject, files), READONLY, "List of files"},
+    {NULL}
 };
 
-PyDoc_STRVAR(cMetalink_module_documentation,
-"The python cMetalink module provides an interface for the libmetalink\n\
-library.");
+static PyType_Slot slots[] = {
+    {Py_tp_doc, "metalink([arg]) accepts XML text, a buffer or a readable file."},
+    {Py_tp_new, PyType_GenericNew},
+    {Py_tp_init, init},
+    {Py_tp_dealloc, dealloc},
+    {Py_tp_traverse, traverse},
+    {Py_tp_clear, clear},
+    {Py_tp_getset, attributes},
+    {Py_tp_members, members},
+    {0, NULL}
+};
 
-/* declare function before defining it to avoid compile warnings */
-PyMODINIT_FUNC initcMetalink(void);
-PyMODINIT_FUNC
-initcMetalink(void)
+static PyType_Spec spec = {
+    .name = "cMetalink.metalink",
+    .basicsize = sizeof(cMetalinkObject),
+    .flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC,
+    .slots = slots
+};
+
+static int module_exec(PyObject *module)
 {
-	PyObject *m;
-	if (PyType_Ready(&cMetalink_Type) < 0)
-		return;
-	m = Py_InitModule3("cMetalink", cMetalink_methods,
-			cMetalink_module_documentation);
-	if (m == NULL)
-		return;
-
-
-	libmetalinkException = PyErr_NewException("cMetalink.Error", NULL, NULL);
-	if (libmetalinkException != NULL) {
-		Py_INCREF(libmetalinkException);
-		PyModule_AddObject(m, "Error", libmetalinkException);
-	}
-
-	Py_INCREF(&cMetalink_Type);
-	PyModule_AddObject(m, "metalink", (PyObject *)&cMetalink_Type);
-
-	PyModule_AddObject(m, "__author__", PyString_FromString(__author__));
-
-	PyModule_AddStringConstant(m, "__version__", VERSION);
+    PyObject *error = PyErr_NewException("cMetalink.Error", NULL, NULL);
+    if (!error)
+        return -1;
+    PyObject *type = PyType_FromSpec(&spec);
+    int rc = -1;
+    if (type && PyObject_SetAttrString(type, "_error", error) == 0 &&
+        PyModule_AddObjectRef(module, "Error", error) == 0 &&
+        PyModule_AddObjectRef(module, "metalink", type) == 0 &&
+        PyModule_AddStringConstant(module, "__author__", __author__) == 0 &&
+        PyModule_AddStringConstant(module, "__version__", VERSION) == 0)
+        rc = 0;
+    Py_XDECREF(type);
+    Py_DECREF(error);
+    return rc;
 }
 
+static PyModuleDef_Slot module_slots[] = {
+    {Py_mod_exec, module_exec},
+    {0, NULL}
+};
+static struct PyModuleDef module = {
+    PyModuleDef_HEAD_INIT,
+    .m_name = "cMetalink",
+    .m_doc = "Python bindings for libmetalink.",
+    .m_size = 0,
+    .m_slots = module_slots
+};
+
+PyMODINIT_FUNC PyInit_cMetalink(void)
+{
+    return PyModuleDef_Init(&module);
+}

@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pylibmetalink"
+dynamic = ["version"]
+description = "Python bindings for libmetalink"
+readme = {text = "PylibMetalink provides a Python interface for the libmetalink library.", content-type = "text/plain"}
+authors = [{name = "Per Øyvind Karlsen", email = "peroyvind@mandriva.org"}]
+license = "MIT"
+requires-python = ">=3.10"
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Programming Language :: Python :: 3",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+    "Intended Audience :: Developers",
+    "Operating System :: POSIX :: Linux",
+]
+
+[project.urls]
+Homepage = "https://github.com/proyvind/pylibmetalink"
+Launchpad = "https://launchpad.net/pylibmetalink"
+
+[tool.setuptools]
+platforms = ["linux"]
+py-modules = []

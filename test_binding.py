@@ -34,3 +34,33 @@ class BindingTest(unittest.TestCase):
     def test_invalid_type(self):
         with self.assertRaises(TypeError):
             cMetalink.metalink(42)
+
+    def test_shared_document(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import threading
+
+        doc = cMetalink.metalink(XML)
+        start = threading.Barrier(4, timeout=30)
+
+        def exercise(worker):
+            start.wait()
+            for i in range(250):
+                if worker in (0, 3):
+                    doc.__init__(XML)
+                elif worker == 1:
+                    doc.tags = str(i)
+                    doc.identity = str(i)
+                else:
+                    self.assertEqual(doc.files[0]['size'], 42)
+                    for value in (doc.tags, doc.identity):
+                        self.assertTrue(value is None or isinstance(value, str))
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            list(pool.map(exercise, range(4)))
+
+    def test_free_threaded_import(self):
+        import sys
+        import sysconfig
+
+        if sysconfig.get_config_var('Py_GIL_DISABLED') and 'gil' not in sys._xoptions:
+            self.assertFalse(sys._is_gil_enabled())

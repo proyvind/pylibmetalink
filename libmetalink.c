@@ -7,6 +7,14 @@ Per Øyvind Karlsen <peroyvind@mandriva.org>\n";
 
 #include <limits.h>
 
+#ifdef Py_GIL_DISABLED
+#define LOCK_DOC(obj) Py_BEGIN_CRITICAL_SECTION(obj)
+#define UNLOCK_DOC() Py_END_CRITICAL_SECTION()
+#else
+#define LOCK_DOC(obj) do {
+#define UNLOCK_DOC() } while (0)
+#endif
+
 /* Both helpers consume the new reference, including on failure. */
 static int put(PyObject *dict, const char *key, PyObject *value)
 {
@@ -180,11 +188,15 @@ static int init(cMetalinkObject *self, PyObject *args, PyObject *kwargs)
     metalink_delete(doc);
 
     /* Commit only after successful parsing, including repeated __init__. */
-    PyObject *old_files = self->files, *old_identity = self->identity;
-    PyObject *old_tags = self->tags;
+    PyObject *old_files, *old_identity, *old_tags;
+    LOCK_DOC(self);
+    old_files = self->files;
+    old_identity = self->identity;
+    old_tags = self->tags;
     self->files = files;
     self->identity = identity;
     self->tags = tags;
+    UNLOCK_DOC();
     Py_XDECREF(old_files);
     Py_XDECREF(old_identity);
     Py_XDECREF(old_tags);
@@ -229,8 +241,23 @@ static PyObject **field(cMetalinkObject *self, void *tags)
 
 static PyObject *get_text(cMetalinkObject *self, void *tags)
 {
-    PyObject *value = *field(self, tags);
-    return Py_NewRef(value ? value : Py_None);
+    PyObject *result;
+    LOCK_DOC(self);
+    result = Py_XNewRef(*field(self, tags));
+    UNLOCK_DOC();
+    return result ? result : Py_NewRef(Py_None);
+}
+
+static PyObject *get_files(cMetalinkObject *self, void *closure)
+{
+    (void)closure;
+    PyObject *result;
+    LOCK_DOC(self);
+    result = Py_XNewRef(self->files);
+    UNLOCK_DOC();
+    if (!result)
+        PyErr_SetString(PyExc_AttributeError, "files");
+    return result;
 }
 
 static int set_text(cMetalinkObject *self, PyObject *value, void *tags)
@@ -240,7 +267,13 @@ static int set_text(cMetalinkObject *self, PyObject *value, void *tags)
         return -1;
     }
     PyObject **slot = field(self, tags);
-    Py_XSETREF(*slot, Py_NewRef(value));
+    PyObject *old;
+    LOCK_DOC(self);
+    old = *slot;
+    *slot = Py_NewRef(value);
+    UNLOCK_DOC();
+    /* A finalizer may re-enter Python. */
+    Py_XDECREF(old);
     return 0;
 }
 
@@ -248,23 +281,18 @@ static char tags_marker;
 static PyGetSetDef attributes[] = {
     {"identity", (getter)get_text, (setter)set_text, "Metalink identity", NULL},
     {"tags", (getter)get_text, (setter)set_text, "Metalink tags", &tags_marker},
-    {NULL}
-};
-
-static PyMemberDef members[] = {
-    {"files", T_OBJECT_EX, offsetof(cMetalinkObject, files), READONLY, "List of files"},
+    {"files", (getter)get_files, NULL, "List of files", NULL},
     {NULL}
 };
 
 static PyType_Slot slots[] = {
-    {Py_tp_doc, "metalink([arg]) accepts XML text, a buffer or a readable file."},
+    {Py_tp_doc, "metalink([arg]) accepts XML text, a buffer or a readable file. Keep buffer contents stable during parsing."},
     {Py_tp_new, PyType_GenericNew},
     {Py_tp_init, init},
     {Py_tp_dealloc, dealloc},
     {Py_tp_traverse, traverse},
     {Py_tp_clear, clear},
     {Py_tp_getset, attributes},
-    {Py_tp_members, members},
     {0, NULL}
 };
 
@@ -295,6 +323,9 @@ static int module_exec(PyObject *module)
 
 static PyModuleDef_Slot module_slots[] = {
     {Py_mod_exec, module_exec},
+#ifdef Py_GIL_DISABLED
+    {Py_mod_gil, Py_MOD_GIL_NOT_USED},
+#endif
     {0, NULL}
 };
 static struct PyModuleDef module = {
